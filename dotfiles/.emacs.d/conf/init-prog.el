@@ -62,12 +62,12 @@
     (setq-default eglot-workspace-configuration
                   '(:dexter (:workspaceSymbols (:minQueryLength 0)))))
 
-(defun my-go-format-before-save ()
+(defun my-eglot-format-before-save ()
   (when (eglot-managed-p)
     (eglot-format-buffer)))
 
 (defun my-go-setup ()
-  (add-hook 'before-save-hook #'my-go-format-before-save -10 t)
+  (add-hook 'before-save-hook #'my-eglot-format-before-save -10 t)
   (eglot-ensure))
 
 
@@ -82,21 +82,24 @@
              (expand-file-name "~/.local/share/mise/installs/go/1.27.1/bin")
              t))
 
+(defun my-elixir-setup ()
+  (dolist (sym '((">=" . ?\u2265)
+                 ("<=" . ?\u2264)
+                 ("!=" . ?\u2260)
+                 ("==" . ?\u2A75)
+                 ("=~" . ?\u2245)
+                 ("<-" . ?\u2190)
+                 ("->" . ?\u2192)
+                 ("|>" . ?\u25B7)))
+    (push sym prettify-symbols-alist))
+  (prettify-symbols-mode 1)
+  ;; Buffer-local, so it doesn't run in every buffer on save
+  (add-hook 'before-save-hook #'my-eglot-format-before-save -10 t)
+  (eglot-ensure))
+
 (use-package elixir-ts-mode
-  :hook (elixir-ts-mode . eglot-ensure)
-  (elixir-ts-mode
-   .
-   (lambda ()
-     (push '(">=" . ?\u2265) prettify-symbols-alist)
-     (push '("<=" . ?\u2264) prettify-symbols-alist)
-     (push '("!=" . ?\u2260) prettify-symbols-alist)
-     (push '("==" . ?\u2A75) prettify-symbols-alist)
-     (push '("=~" . ?\u2245) prettify-symbols-alist)
-     (push '("<-" . ?\u2190) prettify-symbols-alist)
-     (push '("->" . ?\u2192) prettify-symbols-alist)
-     (push '("<-" . ?\u2190) prettify-symbols-alist)
-     (push '("|>" . ?\u25B7) prettify-symbols-alist)))
-  (before-save . eglot-format))
+  :ensure nil                           ; built-in since Emacs 30
+  :hook (elixir-ts-mode . my-elixir-setup))
 
 (use-package exunit
   :hook (elixir-ts-mode . exunit-mode)
