@@ -70,7 +70,25 @@
   (when (eglot-managed-p)
     (eglot-format-buffer)))
 
+(defun my-go-bin-dir ()
+  "Ask whichever `go' is on PATH (mise, homebrew...) where `go install' puts binaries."
+  (when (executable-find "go")
+    (let ((gobin (string-trim (shell-command-to-string "go env GOBIN")))
+          (gopath (string-trim (shell-command-to-string "go env GOPATH"))))
+      (cond ((not (string-empty-p gobin)) gobin)
+            ((not (string-empty-p gopath))
+             ;; GOPATH may be a list; take the first entry
+             (expand-file-name "bin" (car (split-string gopath path-separator))))))))
+
+(defun my-go-add-bin-to-path ()
+  "Make tools installed with `go install' (e.g. gopls) visible to Emacs."
+  (let ((dir (my-go-bin-dir)))
+    (when (and dir (file-directory-p dir) (not (member dir exec-path)))
+      (add-to-list 'exec-path dir t)
+      (setenv "PATH" (concat (getenv "PATH") path-separator dir)))))
+
 (defun my-go-setup ()
+  (my-go-add-bin-to-path)
   (add-hook 'before-save-hook #'my-eglot-format-before-save -10 t)
   (eglot-ensure))
 
@@ -80,11 +98,7 @@
   :ensure nil
   :mode (("\\.go\\'" . go-ts-mode)
          ("/go\\.mod\\'" . go-mod-ts-mode))
-  :hook (go-ts-mode . my-go-setup)
-  :init
-  (add-to-list 'exec-path
-             (expand-file-name "~/.local/share/mise/installs/go/1.27.1/bin")
-             t))
+  :hook (go-ts-mode . my-go-setup))
 
 (defun my-elixir-setup ()
   (dolist (sym '((">=" . ?\u2265)
