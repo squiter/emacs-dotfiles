@@ -281,7 +281,7 @@ targets."
   :config
   (projectile-mode +1)
 
-  (setopt projectile-project-search-path '("~/dev/code/" "~/dev/remote/"))
+  (setopt projectile-project-search-path '("~/dev/code/" "~/dev/decade/"))
 
   (defun custom/projectile-tiger-root-fix (root)
     (if (and root (string= (expand-file-name root)
