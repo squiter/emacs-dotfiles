@@ -46,7 +46,8 @@
    '((heex "https://github.com/phoenixframework/tree-sitter-heex")
      (elixir "https://github.com/elixir-lang/tree-sitter-elixir")
      (go "https://github.com/tree-sitter/tree-sitter-go")
-     (gomod "https://github.com/camdencheek/tree-sitter-go-mod")))
+     (gomod "https://github.com/camdencheek/tree-sitter-go-mod")
+     (spicedb "https://github.com/authzed/tree-sitter-spicedb")))
 
   (major-mode-remap-alist
    '((elixir-mode . elixir-ts-mode))))
@@ -58,6 +59,9 @@
                    eglot-server-programs
                    nil nil #'equal)
           (eglot-alternatives '(("dexter" "lsp"))))
+
+    ;; SpiceDB ships its own language server (stdio by default)
+    (add-to-list 'eglot-server-programs '(spicedb-ts-mode "spicedb" "lsp"))
 
     (setq-default eglot-workspace-configuration
                   '(:dexter (:workspaceSymbols (:minQueryLength 0)))))
@@ -112,6 +116,128 @@
         ("C-c , v" . exunit-verify)
         ("C-c , r" . exunit-rerun)
         ("C-c , f" . exunit-toggle-file-and-test)))
+
+;; SpiceDB schemas (.zed)
+;; Grammar: M-x treesit-install-language-grammar RET spicedb
+;; LSP:     brew install authzed/tap/spicedb  (provides `spicedb lsp')
+(require 'treesit)                      ; `treesit-font-lock-rules' isn't autoloaded
+
+(defvar spicedb-ts-mode-indent-offset 4
+  "Indentation offset for `spicedb-ts-mode'.")
+
+(defvar spicedb-ts-mode--syntax-table
+  (let ((table (make-syntax-table)))
+    (modify-syntax-entry ?_ "_" table)
+    (modify-syntax-entry ?/ ". 124b" table)
+    (modify-syntax-entry ?* ". 23" table)
+    (modify-syntax-entry ?\n "> b" table)
+    (modify-syntax-entry ?\" "\"" table)
+    (modify-syntax-entry ?' "\"" table)
+    table)
+  "Syntax table for `spicedb-ts-mode'.")
+
+(defvar spicedb-ts-mode--font-lock-settings
+  (treesit-font-lock-rules
+   :language 'spicedb
+   :feature 'comment
+   '((comment) @font-lock-comment-face
+     (caveat_comment) @font-lock-comment-face)
+
+   :language 'spicedb
+   :feature 'keyword
+   '(["definition" "caveat" "permission" "relation" "use" "self"
+      "partial" "import" "expiration" "and" "with"]
+     @font-lock-keyword-face
+     (use_flag name: (identifier) @font-lock-keyword-face))
+
+   :language 'spicedb
+   :feature 'string
+   '((string_literal) @font-lock-string-face
+     (caveat_string) @font-lock-string-face)
+
+   :language 'spicedb
+   :feature 'type
+   '((type_identifier) @font-lock-type-face
+     (permission_type_annotation (identifier) @font-lock-type-face)
+     (partial_reference name: (identifier) @font-lock-type-face)
+     (cel_type_identifier) @font-lock-type-face)
+
+   :language 'spicedb
+   :feature 'definition
+   '((relation name: (field_identifier) @font-lock-variable-name-face)
+     (permission name: (method_identifier) @font-lock-function-name-face)
+     (caveat_definition name: (func_identifier) @font-lock-function-name-face)
+     (cel_variable_identifier) @font-lock-variable-name-face)
+
+   :language 'spicedb
+   :feature 'builtin
+   '(["nil" "*"] @font-lock-constant-face
+     ["any" "all"] @font-lock-builtin-face)
+
+   :language 'spicedb
+   :feature 'property
+   '((field_identifier) @font-lock-property-use-face
+     (method_identifier) @font-lock-function-call-face)
+
+   :language 'spicedb
+   :feature 'operator
+   '(["|" "+" "-" "&" "#" "->" "..." "="] @font-lock-operator-face)
+
+   :language 'spicedb
+   :feature 'bracket
+   '(["(" ")" "<" ">" "{" "}"] @font-lock-bracket-face)
+
+   :language 'spicedb
+   :feature 'delimiter
+   '(["," ":" "." ";"] @font-lock-delimiter-face))
+  "Tree-sitter font-lock settings for `spicedb-ts-mode'.")
+
+(defvar spicedb-ts-mode--indent-rules
+  `((spicedb
+     ((node-is "}") parent-bol 0)
+     ((parent-is "object_definition") parent-bol spicedb-ts-mode-indent-offset)
+     ((parent-is "partial_definition") parent-bol spicedb-ts-mode-indent-offset)
+     ((parent-is "caveat_definition") parent-bol spicedb-ts-mode-indent-offset)
+     ((parent-is "caveat_expr") grand-parent spicedb-ts-mode-indent-offset)
+     ((parent-is "source_file") column-0 0)
+     (catch-all parent-bol spicedb-ts-mode-indent-offset)))
+  "Tree-sitter indent rules for `spicedb-ts-mode'.")
+
+(define-derived-mode spicedb-ts-mode prog-mode "SpiceDB"
+  "Major mode for SpiceDB schema (.zed) files, powered by tree-sitter."
+  :syntax-table spicedb-ts-mode--syntax-table
+  (setq-local comment-start "// ")
+  (setq-local comment-end "")
+  (setq-local comment-start-skip (rx "//" (* (syntax whitespace))))
+  ;; `spicedb lsp' / `zed' format with tabs
+  (setq-local indent-tabs-mode t)
+  (setq-local tab-width spicedb-ts-mode-indent-offset)
+  (when (treesit-ready-p 'spicedb)
+    (treesit-parser-create 'spicedb)
+    (setq-local treesit-font-lock-settings spicedb-ts-mode--font-lock-settings)
+    (setq-local treesit-font-lock-feature-list
+                '((comment definition)
+                  (keyword string type)
+                  (builtin property)
+                  (operator bracket delimiter)))
+    (setq-local treesit-simple-indent-rules spicedb-ts-mode--indent-rules)
+    (setq-local treesit-defun-type-regexp
+                (rx bos (or "object_definition" "partial_definition" "caveat_definition") eos))
+    (setq-local treesit-defun-name-function
+                (lambda (node)
+                  (treesit-node-text (treesit-node-child-by-field-name node "name") t)))
+    (setq-local treesit-simple-imenu-settings
+                '(("Definition" "\\`object_definition\\'" nil nil)
+                  ("Caveat" "\\`caveat_definition\\'" nil nil)))
+    (treesit-major-mode-setup)))
+
+(add-to-list 'auto-mode-alist '("\\.zed\\'" . spicedb-ts-mode))
+
+(defun my-spicedb-setup ()
+  (when (executable-find "spicedb")
+    (eglot-ensure)))
+
+(add-hook 'spicedb-ts-mode-hook #'my-spicedb-setup)
 
 (use-package fish-mode)
 
