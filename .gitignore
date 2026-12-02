@@ -41,3 +41,5 @@ cider-history
 .aider*
 /dotfiles/.emacs.d/tree-sitter/
 /dotfiles/.emacs.d/places
+/dotfiles/.emacs.d/eln-cache/
+/dotfiles/.emacs.d/projectile-frecency.eld
