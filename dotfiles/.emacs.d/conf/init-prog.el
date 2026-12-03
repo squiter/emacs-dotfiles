@@ -47,7 +47,8 @@
      (elixir "https://github.com/elixir-lang/tree-sitter-elixir")
      (go "https://github.com/tree-sitter/tree-sitter-go")
      (gomod "https://github.com/camdencheek/tree-sitter-go-mod")
-     (spicedb "https://github.com/authzed/tree-sitter-spicedb")))
+     (spicedb "https://github.com/authzed/tree-sitter-spicedb")
+     (proto "https://github.com/coder3101/tree-sitter-proto")))
 
   (major-mode-remap-alist
    '((elixir-mode . elixir-ts-mode))))
@@ -62,6 +63,9 @@
 
     ;; SpiceDB ships its own language server (stdio by default)
     (add-to-list 'eglot-server-programs '(spicedb-ts-mode "spicedb" "lsp"))
+
+    ;; Buf ships a protobuf language server (stdio)
+    (add-to-list 'eglot-server-programs '(protobuf-ts-mode "buf" "lsp" "serve"))
 
     (setq-default eglot-workspace-configuration
                   '(:dexter (:workspaceSymbols (:minQueryLength 0)))))
@@ -252,6 +256,162 @@
     (eglot-ensure)))
 
 (add-hook 'spicedb-ts-mode-hook #'my-spicedb-setup)
+
+;; Protocol Buffers (.proto)
+;; Grammar: M-x treesit-install-language-grammar RET proto
+;; LSP:     brew install bufbuild/buf/buf  (provides `buf lsp serve')
+(defvar protobuf-ts-mode-indent-offset 2
+  "Indentation offset for `protobuf-ts-mode' (matches `buf format').")
+
+(defvar protobuf-ts-mode--syntax-table
+  (let ((table (make-syntax-table)))
+    (modify-syntax-entry ?_ "_" table)
+    (modify-syntax-entry ?/ ". 124b" table)
+    (modify-syntax-entry ?* ". 23" table)
+    (modify-syntax-entry ?\n "> b" table)
+    (modify-syntax-entry ?\" "\"" table)
+    (modify-syntax-entry ?' "\"" table)
+    table)
+  "Syntax table for `protobuf-ts-mode'.")
+
+(defvar protobuf-ts-mode--font-lock-settings
+  (treesit-font-lock-rules
+   :language 'proto
+   :feature 'comment
+   '((comment) @font-lock-comment-face)
+
+   :language 'proto
+   :feature 'keyword
+   '(["syntax" "edition" "package" "import" "option" "public" "weak"
+      "message" "enum" "service" "rpc" "returns" "stream" "oneof" "map"
+      "extend" "extensions" "group" "reserved" "to" "max"
+      "optional" "repeated" "required" "export" "local"]
+     @font-lock-keyword-face)
+
+   :language 'proto
+   :feature 'string
+   '((string) @font-lock-string-face
+     (reserved_identifier) @font-lock-string-face)
+
+   :language 'proto
+   :feature 'escape
+   :override t
+   '((escape_sequence) @font-lock-escape-face)
+
+   :language 'proto
+   :feature 'definition
+   '((message_name) @font-lock-type-face
+     (enum_name) @font-lock-type-face
+     (service_name) @font-lock-type-face
+     (rpc_name) @font-lock-function-name-face
+     (package (full_ident) @font-lock-constant-face)
+     (enum_field (identifier) @font-lock-constant-face)
+     (field (identifier) @font-lock-variable-name-face)
+     (map_field (identifier) @font-lock-variable-name-face)
+     (oneof_field (identifier) @font-lock-variable-name-face)
+     (oneof (identifier) @font-lock-type-face))
+
+   :language 'proto
+   :feature 'type
+   '([(type) (key_type)] @font-lock-builtin-face
+     (message_or_enum_type) @font-lock-type-face
+     (extend (full_ident) @font-lock-type-face))
+
+   :language 'proto
+   :feature 'property
+   '((option (identifier) @font-lock-property-use-face)
+     (option (full_ident) @font-lock-property-use-face)
+     (field_option (identifier) @font-lock-property-use-face)
+     (field_option (full_ident) @font-lock-property-use-face)
+     (enum_value_option (identifier) @font-lock-property-use-face)
+     (enum_value_option (full_ident) @font-lock-property-use-face)
+     (block_lit (identifier) @font-lock-property-use-face))
+
+   :language 'proto
+   :feature 'constant
+   '([(true) (false)] @font-lock-constant-face
+     (constant (full_ident) @font-lock-constant-face))
+
+   :language 'proto
+   :feature 'number
+   '([(int_lit) (float_lit) (field_number)] @font-lock-number-face)
+
+   :language 'proto
+   :feature 'operator
+   '(["=" "-" "+"] @font-lock-operator-face)
+
+   :language 'proto
+   :feature 'bracket
+   '(["(" ")" "[" "]" "{" "}" "<" ">"] @font-lock-bracket-face)
+
+   :language 'proto
+   :feature 'delimiter
+   '(["," ":" "." ";"] @font-lock-delimiter-face))
+  "Tree-sitter font-lock settings for `protobuf-ts-mode'.")
+
+(defvar protobuf-ts-mode--indent-rules
+  `((proto
+     ((node-is "}") parent-bol 0)
+     ((and (parent-is "block_lit") (node-is ">")) parent-bol 0)
+     ((node-is "]") parent-bol 0)
+     ((parent-is ,(rx bos (or "message_body" "enum_body" "oneof" "service"
+                              "rpc" "block_lit" "extend")
+                      eos))
+      parent-bol protobuf-ts-mode-indent-offset)
+     ((parent-is "source_file") column-0 0)
+     (catch-all parent-bol protobuf-ts-mode-indent-offset)))
+  "Tree-sitter indent rules for `protobuf-ts-mode'.")
+
+(defun protobuf-ts-mode--defun-name (node)
+  "Return the name of the message/enum/service/rpc NODE."
+  (when-let* ((name (treesit-search-subtree
+                     node (rx bos (or "message_name" "enum_name"
+                                      "service_name" "rpc_name")
+                              eos)
+                     nil nil 1)))
+    (treesit-node-text name t)))
+
+(defun protobuf-ts-mode--named-p (node)
+  "Non-nil if NODE is named.
+Needed because keyword tokens (\"message\", \"rpc\"...) share their
+type with the nodes they introduce."
+  (treesit-node-check node 'named))
+
+(define-derived-mode protobuf-ts-mode prog-mode "Protobuf"
+  "Major mode for Protocol Buffers (.proto) files, powered by tree-sitter."
+  :syntax-table protobuf-ts-mode--syntax-table
+  (setq-local comment-start "// ")
+  (setq-local comment-end "")
+  (setq-local comment-start-skip (rx "//" (* (syntax whitespace))))
+  ;; `buf format' uses 2 spaces
+  (setq-local indent-tabs-mode nil)
+  (when (treesit-ready-p 'proto)
+    (treesit-parser-create 'proto)
+    (setq-local treesit-font-lock-settings protobuf-ts-mode--font-lock-settings)
+    (setq-local treesit-font-lock-feature-list
+                '((comment definition)
+                  (keyword string type)
+                  (constant escape number property)
+                  (operator bracket delimiter)))
+    (setq-local treesit-simple-indent-rules protobuf-ts-mode--indent-rules)
+    (setq-local treesit-defun-type-regexp
+                (cons (rx bos (or "message" "enum" "service" "rpc") eos)
+                      #'protobuf-ts-mode--named-p))
+    (setq-local treesit-defun-name-function #'protobuf-ts-mode--defun-name)
+    (setq-local treesit-simple-imenu-settings
+                '(("Message" "\\`message\\'" protobuf-ts-mode--named-p nil)
+                  ("Enum" "\\`enum\\'" protobuf-ts-mode--named-p nil)
+                  ("Service" "\\`service\\'" protobuf-ts-mode--named-p nil)
+                  ("RPC" "\\`rpc\\'" protobuf-ts-mode--named-p nil)))
+    (treesit-major-mode-setup)))
+
+(add-to-list 'auto-mode-alist '("\\.proto\\'" . protobuf-ts-mode))
+
+(defun my-protobuf-setup ()
+  (when (executable-find "buf")
+    (eglot-ensure)))
+
+(add-hook 'protobuf-ts-mode-hook #'my-protobuf-setup)
 
 (use-package fish-mode)
 
