@@ -48,6 +48,7 @@
      (go "https://github.com/tree-sitter/tree-sitter-go")
      (gomod "https://github.com/camdencheek/tree-sitter-go-mod")
      (spicedb "https://github.com/authzed/tree-sitter-spicedb")
+     (rego "https://github.com/FallenAngel97/tree-sitter-rego")
      (proto "https://github.com/coder3101/tree-sitter-proto")))
 
   (major-mode-remap-alist
@@ -66,6 +67,10 @@
 
     ;; Buf ships a protobuf language server (stdio)
     (add-to-list 'eglot-server-programs '(protobuf-ts-mode "buf" "lsp" "serve"))
+
+    ;; Regal provides the Rego language server (stdio)
+    (add-to-list 'eglot-server-programs
+                 '((rego-ts-mode :language-id "rego") "regal" "language-server"))
 
     (setq-default eglot-workspace-configuration
                   '(:dexter (:workspaceSymbols (:minQueryLength 0)))))
@@ -256,6 +261,121 @@
     (eglot-ensure)))
 
 (add-hook 'spicedb-ts-mode-hook #'my-spicedb-setup)
+
+;; OPA policies (.rego)
+;; Grammar: M-x treesit-install-language-grammar RET rego
+;; LSP:     brew install regal  (provides `regal language-server')
+(defvar rego-ts-mode-indent-offset 4
+  "Indentation offset for `rego-ts-mode'.")
+
+(defvar rego-ts-mode--syntax-table
+  (let ((table (make-syntax-table)))
+    (modify-syntax-entry ?_ "_" table)
+    (modify-syntax-entry ?# "<" table)
+    (modify-syntax-entry ?\n ">" table)
+    (modify-syntax-entry ?\" "\"" table)
+    (modify-syntax-entry ?` "\"" table)
+    table)
+  "Syntax table for `rego-ts-mode'.")
+
+(defvar rego-ts-mode--font-lock-settings
+  (treesit-font-lock-rules
+   :language 'rego
+   :feature 'comment
+   '((comment) @font-lock-comment-face)
+
+   :language 'rego
+   :feature 'keyword
+   '([(package) (import) (as) (default) (if) (else) (contains)
+      (some) (every) (in) (not) (and) (or) (with)] @font-lock-keyword-face)
+
+   :language 'rego
+   :feature 'string
+   '((string) @font-lock-string-face)
+
+   :language 'rego
+   :feature 'definition
+   '((rule_head (var) @font-lock-function-name-face))
+
+   :language 'rego
+   :feature 'function
+   '((expr_call func_name: (fn_name) @font-lock-function-call-face))
+
+   :language 'rego
+   :feature 'constant
+   '([(boolean) "null"] @font-lock-constant-face)
+
+   :language 'rego
+   :feature 'number
+   '((number) @font-lock-number-face)
+
+   :language 'rego
+   :feature 'builtin
+   '(((var) @font-lock-builtin-face
+      (:match "\\`\\(?:input\\|data\\)\\'" @font-lock-builtin-face)))
+
+   :language 'rego
+   :feature 'operator
+   '([(assignment_operator) (assignment) (unification)
+      (bool_operator) (arith_operator) (bin_operator)] @font-lock-operator-face)
+
+   :language 'rego
+   :feature 'bracket
+   '([(open_paren) (close_paren) (open_bracket) (close_bracket)
+      (open_curly) (close_curly)] @font-lock-bracket-face)
+
+   :language 'rego
+   :feature 'delimiter
+   '(["," ":" "." ";"] @font-lock-delimiter-face))
+  "Tree-sitter font-lock settings for `rego-ts-mode'.")
+
+(defvar rego-ts-mode--indent-rules
+  `((rego
+     ((parent-is "raw_string") no-indent 0)
+     ((node-is ,(rx bos (or "close_curly" "close_bracket" "close_paren") eos))
+      parent-bol 0)
+     ((parent-is ,(rx bos (or "source_file" "module" "policy") eos)) column-0 0)
+     ((parent-is ,(rx bos (or "query" "fn_args" "rule_args") eos)) parent-bol 0)
+     (catch-all parent-bol rego-ts-mode-indent-offset)))
+  "Tree-sitter indent rules for `rego-ts-mode'.")
+
+(defun rego-ts-mode--defun-name (node)
+  "Return the name of rule NODE."
+  (when-let* ((head (treesit-search-subtree node "\\`rule_head\\'" nil nil 1))
+              (name (treesit-node-child head 0 t)))
+    (treesit-node-text name t)))
+
+(define-derived-mode rego-ts-mode prog-mode "Rego"
+  "Major mode for OPA policy (.rego) files, powered by tree-sitter."
+  :syntax-table rego-ts-mode--syntax-table
+  (setq-local comment-start "# ")
+  (setq-local comment-end "")
+  (setq-local comment-start-skip (rx (+ "#") (* (syntax whitespace))))
+  ;; `opa fmt' and Regal use tabs.
+  (setq-local indent-tabs-mode t)
+  (setq-local tab-width rego-ts-mode-indent-offset)
+  (when (treesit-ready-p 'rego)
+    (treesit-parser-create 'rego)
+    (setq-local treesit-font-lock-settings rego-ts-mode--font-lock-settings)
+    (setq-local treesit-font-lock-feature-list
+                '((comment definition)
+                  (keyword string)
+                  (constant number builtin function)
+                  (operator bracket delimiter)))
+    (setq-local treesit-simple-indent-rules rego-ts-mode--indent-rules)
+    (setq-local treesit-defun-type-regexp "\\`rule\\'")
+    (setq-local treesit-defun-name-function #'rego-ts-mode--defun-name)
+    (setq-local treesit-simple-imenu-settings
+                '(("Rule" "\\`rule\\'" nil rego-ts-mode--defun-name)))
+    (treesit-major-mode-setup)))
+
+(add-to-list 'auto-mode-alist '("\\.rego\\'" . rego-ts-mode))
+
+(defun my-rego-setup ()
+  (when (executable-find "regal")
+    (eglot-ensure)))
+
+(add-hook 'rego-ts-mode-hook #'my-rego-setup)
 
 ;; Protocol Buffers (.proto)
 ;; Grammar: M-x treesit-install-language-grammar RET proto
